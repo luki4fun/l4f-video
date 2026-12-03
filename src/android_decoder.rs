@@ -4,9 +4,9 @@
 //! The decoder is lazily configured on the first keyframe: H.264/H.265 need
 //! their parameter sets as codec-specific data (CSD), VP8/VP9 need nothing.
 
+use crate::Codec;
 use anyhow::{anyhow, Result};
 use std::ptr;
-use voipc_protocol::types::VideoCodec;
 
 // ---------------------------------------------------------------------------
 // FFI bindings for NDK AMediaCodec / AMediaFormat
@@ -138,7 +138,7 @@ pub struct DecodedFrame {
 /// Screen-share decoder backed by Android's hardware MediaCodec.
 pub struct Decoder {
     codec: *mut ffi::AMediaCodec,
-    video_codec: VideoCodec,
+    video_codec: Codec,
     configured: bool,
     width: u32,
     height: u32,
@@ -162,12 +162,12 @@ impl Decoder {
     ///
     /// The codec is allocated but not configured until the first keyframe
     /// (H.264/H.265 also need its parameter sets as CSD).
-    pub fn new(video_codec: VideoCodec) -> Result<Self> {
+    pub fn new(video_codec: Codec) -> Result<Self> {
         let mime: &[u8] = match video_codec {
-            VideoCodec::H264 => b"video/avc\0",
-            VideoCodec::H265 => b"video/hevc\0",
-            VideoCodec::Vp8 => b"video/x-vnd.on2.vp8\0",
-            VideoCodec::Vp9 => b"video/x-vnd.on2.vp9\0",
+            Codec::H264 => b"video/avc\0",
+            Codec::H265 => b"video/hevc\0",
+            Codec::Vp8 => b"video/x-vnd.on2.vp8\0",
+            Codec::Vp9 => b"video/x-vnd.on2.vp9\0",
         };
         let codec = unsafe { ffi::AMediaCodec_createDecoderByType(mime.as_ptr() as *const _) };
         if codec.is_null() {
@@ -186,7 +186,7 @@ impl Decoder {
             slice_height: 0,
             color_format: ffi::COLOR_FormatYUV420SemiPlanar,
             pts_counter: 0,
-            full_range: matches!(video_codec, VideoCodec::Vp8 | VideoCodec::Vp9),
+            full_range: matches!(video_codec, Codec::Vp8 | Codec::Vp9),
             bt709: false,
             copy_time: std::time::Duration::ZERO,
         })
@@ -197,7 +197,7 @@ impl Decoder {
     /// Mirrors the desktop decoder's accessor, which the shared client code
     /// uses to notice a codec change and rebuild the decoder. It cannot be
     /// named after the `codec` field here — that one is the MediaCodec handle.
-    pub fn codec(&self) -> VideoCodec {
+    pub fn codec(&self) -> Codec {
         self.video_codec
     }
 
@@ -237,12 +237,12 @@ impl Decoder {
     /// the real size arrives through INFO_OUTPUT_FORMAT_CHANGED).
     fn configure_from_keyframe(&mut self, data: &[u8]) -> Result<()> {
         let mime: &[u8] = match self.video_codec {
-            VideoCodec::H264 => b"video/avc\0",
-            VideoCodec::H265 => b"video/hevc\0",
-            VideoCodec::Vp8 => b"video/x-vnd.on2.vp8\0",
-            VideoCodec::Vp9 => b"video/x-vnd.on2.vp9\0",
+            Codec::H264 => b"video/avc\0",
+            Codec::H265 => b"video/hevc\0",
+            Codec::Vp8 => b"video/x-vnd.on2.vp8\0",
+            Codec::Vp9 => b"video/x-vnd.on2.vp9\0",
         };
-        let needs_csd = matches!(self.video_codec, VideoCodec::H264 | VideoCodec::H265);
+        let needs_csd = matches!(self.video_codec, Codec::H264 | Codec::H265);
 
         // Find CSD (everything up to the first non-parameter-set NAL unit).
         // H.264 wants SPS in csd-0 and PPS in csd-1; HEVC takes VPS+SPS+PPS
@@ -257,7 +257,7 @@ impl Decoder {
                 "AMediaCodec: first frame has no parameter sets — waiting for keyframe"
             ));
         }
-        let (csd0, csd1) = if self.video_codec == VideoCodec::H264 {
+        let (csd0, csd1) = if self.video_codec == Codec::H264 {
             split_h264_csd(csd)
         } else {
             (csd, &[][..])
@@ -268,7 +268,7 @@ impl Decoder {
         // the real size arrives with INFO_OUTPUT_FORMAT_CHANGED, which MediaCodec raises before
         // the first decoded buffer (`update_output_format` resets stride and slice height).
         let (w, h) = Some(self.video_codec)
-            .filter(|c| *c == VideoCodec::H265)
+            .filter(|c| *c == Codec::H265)
             .and_then(|c| crate::frame_size::keyframe_size(c, data))
             .filter(|&(w, h)| crate::frame_size::fits(w, h))
             .unwrap_or((1920, 1080));
@@ -484,7 +484,7 @@ impl Decoder {
             // What the stream says it carries (KEY_COLOR_RANGE: 1 full,
             // 2 limited; KEY_COLOR_STANDARD: 1 BT.709). Untagged is limited for
             // H.264/H.265 and full for VP8/VP9, as on the desktop.
-            self.full_range = matches!(self.video_codec, VideoCodec::Vp8 | VideoCodec::Vp9);
+            self.full_range = matches!(self.video_codec, Codec::Vp8 | Codec::Vp9);
             self.bt709 = false;
             if ffi::AMediaFormat_getInt32(format, b"color-range\0".as_ptr() as *const _, &mut val) {
                 self.full_range = val == 1;
@@ -689,7 +689,7 @@ fn find_start_codes(data: &[u8]) -> Vec<usize> {
 }
 
 /// Get the HEVC NAL unit type from the first byte after the start code.
-fn nal_type(video_codec: VideoCodec, data: &[u8], start_code_pos: usize) -> Option<u8> {
+fn nal_type(video_codec: Codec, data: &[u8], start_code_pos: usize) -> Option<u8> {
     let hdr_offset = if start_code_pos + 2 < data.len() && data[start_code_pos + 2] == 1 {
         start_code_pos + 3
     } else if start_code_pos + 3 < data.len() && data[start_code_pos + 3] == 1 {
@@ -700,7 +700,7 @@ fn nal_type(video_codec: VideoCodec, data: &[u8], start_code_pos: usize) -> Opti
     if hdr_offset < data.len() {
         // H.264: 1-byte header, 5-bit type. HEVC: 2-byte header, 6-bit type.
         Some(match video_codec {
-            VideoCodec::H264 => data[hdr_offset] & 0x1F,
+            Codec::H264 => data[hdr_offset] & 0x1F,
             _ => (data[hdr_offset] >> 1) & 0x3F,
         })
     } else {
@@ -709,9 +709,9 @@ fn nal_type(video_codec: VideoCodec, data: &[u8], start_code_pos: usize) -> Opti
 }
 
 /// Parameter-set NAL types: H.264 SPS=7/PPS=8, HEVC VPS=32/SPS=33/PPS=34.
-fn is_parameter_set(video_codec: VideoCodec, nal_type: u8) -> bool {
+fn is_parameter_set(video_codec: Codec, nal_type: u8) -> bool {
     match video_codec {
-        VideoCodec::H264 => nal_type == 7 || nal_type == 8,
+        Codec::H264 => nal_type == 7 || nal_type == 8,
         _ => (32..=34).contains(&nal_type),
     }
 }
@@ -720,7 +720,7 @@ fn is_parameter_set(video_codec: VideoCodec, nal_type: u8) -> bool {
 ///
 /// Returns the byte range from the first parameter-set NAL through the end
 /// of the last one (before the first slice NAL).
-fn extract_csd(video_codec: VideoCodec, data: &[u8]) -> &[u8] {
+fn extract_csd(video_codec: Codec, data: &[u8]) -> &[u8] {
     let positions = find_start_codes(data);
     if positions.is_empty() {
         return &[];
@@ -756,7 +756,7 @@ fn extract_csd(video_codec: VideoCodec, data: &[u8]) -> &[u8] {
 /// PPS start code inside the range; without one the whole range stays in csd-0.
 fn split_h264_csd(csd: &[u8]) -> (&[u8], &[u8]) {
     for &pos in find_start_codes(csd).iter() {
-        if nal_type(VideoCodec::H264, csd, pos) == Some(8) {
+        if nal_type(Codec::H264, csd, pos) == Some(8) {
             return (&csd[..pos], &csd[pos..]);
         }
     }

@@ -1,10 +1,10 @@
+use crate::Codec;
 use anyhow::{anyhow, Context, Result};
 use ffmpeg::codec::{self, decoder};
 use ffmpeg::util::format::Pixel;
 use ffmpeg::util::frame::video::Video;
 use ffmpeg_next as ffmpeg;
 use std::sync::Once;
-use voipc_protocol::types::VideoCodec;
 
 static FFMPEG_INIT: Once = Once::new();
 
@@ -15,8 +15,8 @@ fn init_ffmpeg() {
     });
 }
 
-/// Largest frame a viewer decodes: 2048×2048, which holds every share VoIPC
-/// sends (1080p at most, `Resolution`) either way up, with room to spare. The
+/// Largest frame a viewer decodes: 2048×2048, which holds every share sent at a
+/// `Resolution` (1080p at most) either way up, with room to spare. The
 /// size comes from the sharer's own parameter sets, so without this FFmpeg
 /// allocates whatever a peer claims — up to its own limit of about 262 million
 /// pixels per reference frame — and one keyframe is an out of memory on every
@@ -28,7 +28,7 @@ pub const MAX_DECODE_PIXELS: usize = 2048 * 2048;
 /// A decoder for screen share frames, in whatever codec the sharer announced.
 pub struct Decoder {
     decoder: decoder::Video,
-    video_codec: VideoCodec,
+    video_codec: Codec,
     /// Conversion to I420 for frames that arrive in another format — the
     /// sharer's encoder picks it, and full-range yuvj420p is common. Kept
     /// with its output frame for as long as format and size stay the same,
@@ -60,18 +60,18 @@ impl Decoder {
     /// Create a decoder for `video_codec`. All four are built into FFmpeg
     /// (H.264/HEVC/VP8/VP9 decoders need no external library), so a viewer can
     /// watch a browser sharer's VP9 as easily as a desktop sharer's H.264.
-    pub fn new(video_codec: VideoCodec) -> Result<Self> {
+    pub fn new(video_codec: Codec) -> Result<Self> {
         Self::with_max_pixels(video_codec, MAX_DECODE_PIXELS)
     }
 
-    pub(crate) fn with_max_pixels(video_codec: VideoCodec, max_pixels: usize) -> Result<Self> {
+    pub(crate) fn with_max_pixels(video_codec: Codec, max_pixels: usize) -> Result<Self> {
         init_ffmpeg();
 
         let id = match video_codec {
-            VideoCodec::H264 => codec::Id::H264,
-            VideoCodec::H265 => codec::Id::HEVC,
-            VideoCodec::Vp8 => codec::Id::VP8,
-            VideoCodec::Vp9 => codec::Id::VP9,
+            Codec::H264 => codec::Id::H264,
+            Codec::H265 => codec::Id::HEVC,
+            Codec::Vp8 => codec::Id::VP8,
+            Codec::Vp9 => codec::Id::VP9,
         };
         let codec = decoder::find(id)
             .ok_or_else(|| anyhow!("{video_codec:?} decoder: codec not found in this FFmpeg"))?;
@@ -96,7 +96,7 @@ impl Decoder {
     }
 
     /// The codec this decoder was opened for.
-    pub fn codec(&self) -> VideoCodec {
+    pub fn codec(&self) -> Codec {
         self.video_codec
     }
 
@@ -138,7 +138,7 @@ impl Decoder {
                 && match decoded_frame.color_range() {
                     Range::JPEG => true,
                     Range::MPEG => false,
-                    _ => matches!(self.video_codec, VideoCodec::Vp8 | VideoCodec::Vp9),
+                    _ => matches!(self.video_codec, Codec::Vp8 | Codec::Vp9),
                 };
             let bt709 = decoded_frame.color_space() == Space::BT709;
 
@@ -243,7 +243,7 @@ mod tests {
     /// in the same format and size, a new one when either changes.
     #[test]
     fn other_formats_convert_with_one_scaler_per_shape() {
-        let mut dec = Decoder::new(VideoCodec::H264).unwrap();
+        let mut dec = Decoder::new(Codec::H264).unwrap();
         let frame = |w, h| {
             let mut f = Video::new(Pixel::YUVJ420P, w, h);
             for plane in 0..3 {

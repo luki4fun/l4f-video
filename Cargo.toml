@@ -1,16 +1,16 @@
 [package]
-name = "voipc-video"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
+name = "l4f-video"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.99"
+description = "Screen-share video: H.264/H.265 encode and H.264/H.265/VP8/VP9 decode through FFmpeg, AMediaCodec on Android"
+repository = "https://github.com/luki4fun/l4f-video"
 publish = false
 
 [dependencies]
-anyhow = { workspace = true }
-tracing = { workspace = true }
-# For VideoCodec — the codec a share is encoded with travels in the protocol.
-voipc-protocol = { path = "../voipc-protocol" }
+anyhow = "1.0"
+tracing = "0.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Codecs and scaling: no filters or device inputs are linked or loaded, so the

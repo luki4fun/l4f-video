@@ -1,3 +1,4 @@
+use crate::Codec;
 use anyhow::{anyhow, bail, Context, Result};
 use ffmpeg::codec::{self, encoder};
 use ffmpeg::util::format::Pixel;
@@ -6,7 +7,6 @@ use ffmpeg::{Dictionary, Rational};
 use ffmpeg_next as ffmpeg;
 use std::sync::Once;
 use tracing::{info, warn};
-use voipc_protocol::types::VideoCodec;
 
 static FFMPEG_INIT: Once = Once::new();
 
@@ -20,7 +20,7 @@ fn init_ffmpeg() {
 /// An H.264 or H.265 encoder for screen share frames.
 pub struct Encoder {
     encoder: encoder::Video,
-    codec: VideoCodec,
+    codec: Codec,
     width: u32,
     height: u32,
     frame_index: i64,
@@ -192,18 +192,17 @@ const HW_ENCODERS_H265: &[(&str, &str)] = &[
     ("hevc_vaapi", "VAAPI"),
 ];
 
-/// `VOIPC_VIDEO_ENCODER=<FFmpeg encoder name>`: the one encoder to try, for tests and support
-/// (`h264_qsv`, `h264_vaapi`, `libx264`, …). A name of the other codec is not this share's,
-/// and is left out with a warning.
-fn forced_encoder(var: Option<&str>, video_codec: VideoCodec) -> Option<String> {
+/// The one encoder a caller forced by name (`h264_qsv`, `h264_vaapi`, `libx264`, …). A name
+/// of the other codec is not this stream's, and is left out with a warning.
+fn forced_encoder(var: Option<&str>, video_codec: Codec) -> Option<String> {
     let name = var.map(str::trim).filter(|n| !n.is_empty())?;
     let fits = match video_codec {
-        VideoCodec::H264 => name.starts_with("h264_") || name == "libx264",
-        VideoCodec::H265 => name.starts_with("hevc_") || name == "libx265",
-        VideoCodec::Vp8 | VideoCodec::Vp9 => false,
+        Codec::H264 => name.starts_with("h264_") || name == "libx264",
+        Codec::H265 => name.starts_with("hevc_") || name == "libx265",
+        Codec::Vp8 | Codec::Vp9 => false,
     };
     if !fits {
-        warn!("VOIPC_VIDEO_ENCODER={name} is not a {video_codec:?} encoder: left out");
+        warn!("forced encoder {name} is not a {video_codec:?} encoder: left out");
         return None;
     }
     Some(name.to_owned())
@@ -219,17 +218,19 @@ impl Encoder {
     /// `width` and `height` must be divisible by 2.
     /// `bitrate_kbps` is the target bitrate in kilobits per second.
     /// `fps` is the target frame rate.
+    /// `forced` names the one encoder to try before software, for tests and support.
     pub fn new(
-        video_codec: VideoCodec,
+        video_codec: Codec,
         width: u32,
         height: u32,
         bitrate_kbps: u32,
         fps: u32,
+        forced: Option<&str>,
     ) -> Result<Self> {
         let (hw_list, sw_name) = match video_codec {
-            VideoCodec::H264 => (HW_ENCODERS_H264, "libx264"),
-            VideoCodec::H265 => (HW_ENCODERS_H265, "libx265"),
-            VideoCodec::Vp8 | VideoCodec::Vp9 => {
+            Codec::H264 => (HW_ENCODERS_H264, "libx264"),
+            Codec::H265 => (HW_ENCODERS_H265, "libx265"),
+            Codec::Vp8 | Codec::Vp9 => {
                 bail!("{video_codec:?} is decode-only here — no native encoder")
             }
         };
@@ -241,15 +242,12 @@ impl Encoder {
         init_ffmpeg();
 
         // One encoder by name, then software with a warning (never a dead share)
-        let forced = forced_encoder(
-            std::env::var("VOIPC_VIDEO_ENCODER").ok().as_deref(),
-            video_codec,
-        );
+        let forced = forced_encoder(forced, video_codec);
         let forced_list;
         let hw_list = match forced.as_deref() {
             Some(name) if name == sw_name => &[][..],
             Some(name) => {
-                forced_list = [(name, "the forced (VOIPC_VIDEO_ENCODER)")];
+                forced_list = [(name, "the forced")];
                 &forced_list[..]
             }
             None => hw_list,
@@ -293,7 +291,7 @@ impl Encoder {
     fn try_open_hw(
         codec: ffmpeg::Codec,
         name: &str,
-        video_codec: VideoCodec,
+        video_codec: Codec,
         width: u32,
         height: u32,
         bitrate_kbps: u32,
@@ -331,7 +329,7 @@ impl Encoder {
     fn try_open_hw_with_format(
         codec: ffmpeg::Codec,
         name: &str,
-        video_codec: VideoCodec,
+        video_codec: Codec,
         width: u32,
         height: u32,
         bitrate_kbps: u32,
@@ -409,7 +407,7 @@ impl Encoder {
     fn try_open_vaapi(
         codec: ffmpeg::Codec,
         name: &str,
-        video_codec: VideoCodec,
+        video_codec: Codec,
         width: u32,
         height: u32,
         bitrate_kbps: u32,
@@ -445,7 +443,7 @@ impl Encoder {
     fn open_vaapi_on(
         codec: ffmpeg::Codec,
         name: &str,
-        video_codec: VideoCodec,
+        video_codec: Codec,
         width: u32,
         height: u32,
         bitrate_kbps: u32,
@@ -478,7 +476,7 @@ impl Encoder {
         if low_power {
             opts.set("low_power", "1");
         }
-        if video_codec == VideoCodec::H264 {
+        if video_codec == Codec::H264 {
             opts.set("profile", "high");
         }
         let encoder = encoder
@@ -541,7 +539,7 @@ impl Encoder {
     /// machine with a GPU nothing would ever exercise this path.
     pub(crate) fn open_software(
         name: &str,
-        video_codec: VideoCodec,
+        video_codec: Codec,
         width: u32,
         height: u32,
         bitrate_kbps: u32,
@@ -579,7 +577,7 @@ impl Encoder {
         let k = 2 * crate::KEYFRAME_INTERVAL_SECS * fps;
         let params = format!("scenecut=0:keyint={k}:min-keyint={k}:repeat-headers=1:annexb=1");
         match video_codec {
-            VideoCodec::H264 => opts.set("x264-params", &params),
+            Codec::H264 => opts.set("x264-params", &params),
             _ => opts.set("x265-params", &params),
         }
 
@@ -756,7 +754,7 @@ impl Encoder {
     }
 
     /// The codec this encoder produces.
-    pub fn codec(&self) -> VideoCodec {
+    pub fn codec(&self) -> Codec {
         self.codec
     }
 
@@ -809,11 +807,11 @@ mod tests {
     use crate::decoder::Decoder;
 
     /// Both codecs a native client can encode.
-    const NATIVE: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::H265];
+    const NATIVE: [Codec; 2] = [Codec::H264, Codec::H265];
 
     #[test]
     fn a_forced_encoder_is_taken_only_for_its_own_codec() {
-        let h264 = VideoCodec::H264;
+        let h264 = Codec::H264;
         assert_eq!(
             forced_encoder(Some("h264_vaapi"), h264).as_deref(),
             Some("h264_vaapi")
@@ -823,7 +821,7 @@ mod tests {
             Some("libx264")
         );
         assert_eq!(
-            forced_encoder(Some("hevc_qsv"), VideoCodec::H265).as_deref(),
+            forced_encoder(Some("hevc_qsv"), Codec::H265).as_deref(),
             Some("hevc_qsv")
         );
         assert_eq!(
@@ -839,7 +837,7 @@ mod tests {
     #[test]
     fn encoder_new_valid() {
         for codec in NATIVE {
-            let enc = Encoder::new(codec, 640, 480, 1000, 30).unwrap();
+            let enc = Encoder::new(codec, 640, 480, 1000, 30, None).unwrap();
             assert_eq!(enc.width(), 640);
             assert_eq!(enc.height(), 480);
             assert_eq!(enc.codec(), codec);
@@ -848,19 +846,19 @@ mod tests {
 
     #[test]
     fn encoder_odd_dimensions_fails() {
-        assert!(Encoder::new(VideoCodec::H264, 641, 480, 1000, 30).is_err());
+        assert!(Encoder::new(Codec::H264, 641, 480, 1000, 30, None).is_err());
     }
 
     #[test]
     fn encoder_rejects_browser_only_codecs() {
-        assert!(Encoder::new(VideoCodec::Vp8, 64, 64, 500, 30).is_err());
-        assert!(Encoder::new(VideoCodec::Vp9, 64, 64, 500, 30).is_err());
+        assert!(Encoder::new(Codec::Vp8, 64, 64, 500, 30, None).is_err());
+        assert!(Encoder::new(Codec::Vp9, 64, 64, 500, 30, None).is_err());
     }
 
     #[test]
     fn encoder_encode_gray_frame() {
         for codec in NATIVE {
-            let mut enc = Encoder::new(codec, 64, 64, 500, 30).unwrap();
+            let mut enc = Encoder::new(codec, 64, 64, 500, 30, None).unwrap();
             // Gray I420 frame: Y=128, U=128, V=128
             let y_size = 64 * 64;
             let uv_size = 32 * 32;
@@ -875,12 +873,7 @@ mod tests {
     #[test]
     fn decoder_new() {
         // Every codec a viewer can be asked to decode
-        for codec in [
-            VideoCodec::H264,
-            VideoCodec::H265,
-            VideoCodec::Vp8,
-            VideoCodec::Vp9,
-        ] {
+        for codec in [Codec::H264, Codec::H265, Codec::Vp8, Codec::Vp9] {
             assert!(Decoder::new(codec).is_ok(), "no decoder for {codec:?}");
         }
     }
@@ -888,7 +881,7 @@ mod tests {
     #[test]
     fn encode_decode_roundtrip() {
         for codec in NATIVE {
-            let mut enc = Encoder::new(codec, 64, 64, 500, 30).unwrap();
+            let mut enc = Encoder::new(codec, 64, 64, 500, 30, None).unwrap();
             let y_size = 64 * 64;
             let uv_size = 32 * 32;
             let i420 = vec![128u8; y_size + 2 * uv_size];
@@ -916,7 +909,7 @@ mod tests {
     #[test]
     fn software_encoders_work() {
         init_ffmpeg();
-        for (name, codec) in [("libx264", VideoCodec::H264), ("libx265", VideoCodec::H265)] {
+        for (name, codec) in [("libx264", Codec::H264), ("libx265", Codec::H265)] {
             let mut enc = Encoder::open_software(name, codec, 64, 64, 500, 30)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(enc.codec(), codec);
@@ -940,8 +933,7 @@ mod tests {
     fn libx264_changes_rate_in_place_without_a_keyframe() {
         init_ffmpeg();
         let (w, h) = (320usize, 240usize);
-        let mut enc =
-            Encoder::open_software("libx264", VideoCodec::H264, 320, 240, 2000, 30).unwrap();
+        let mut enc = Encoder::open_software("libx264", Codec::H264, 320, 240, 2000, 30).unwrap();
         // Noise that moves every frame, so the rate control has work to do
         let mut seed = 1u32;
         let mut frame = || {
@@ -972,8 +964,7 @@ mod tests {
             "the rate did not drop: {before} -> {after} bytes"
         );
 
-        let mut x265 =
-            Encoder::open_software("libx265", VideoCodec::H265, 64, 64, 500, 30).unwrap();
+        let mut x265 = Encoder::open_software("libx265", Codec::H265, 64, 64, 500, 30).unwrap();
         assert!(
             !x265.set_rate(250, 30),
             "libx265 has no in-place reconfigure"
@@ -985,7 +976,7 @@ mod tests {
     #[test]
     fn decoder_refuses_frames_over_its_pixel_cap() {
         for codec in NATIVE {
-            let mut enc = Encoder::new(codec, 128, 128, 500, 30).unwrap();
+            let mut enc = Encoder::new(codec, 128, 128, 500, 30, None).unwrap();
             let i420 = vec![128u8; 128 * 128 + 2 * 64 * 64];
             let frames = enc.encode(&i420, 0, true).unwrap();
 
@@ -1029,7 +1020,7 @@ mod tests {
         let Ok(mut enc) = Encoder::try_open_vaapi(
             codec,
             "h264_vaapi",
-            VideoCodec::H264,
+            Codec::H264,
             w as u32,
             h as u32,
             1500,
@@ -1060,11 +1051,11 @@ mod tests {
         );
         for k in &keys {
             assert!(
-                idr(&k.data) && sps_present(VideoCodec::H264, &k.data),
+                idr(&k.data) && sps_present(Codec::H264, &k.data),
                 "a real IDR with its SPS"
             );
         }
-        let mut dec = Decoder::new(VideoCodec::H264).unwrap();
+        let mut dec = Decoder::new(Codec::H264).unwrap();
         let decoded: usize = frames
             .iter()
             .map(|f| dec.decode(&f.data).unwrap().len())
@@ -1073,13 +1064,13 @@ mod tests {
     }
 
     /// nal type 7 (H.264 SPS) / 33 (HEVC SPS) somewhere in an Annex B frame.
-    fn sps_present(codec: VideoCodec, data: &[u8]) -> bool {
+    fn sps_present(codec: Codec, data: &[u8]) -> bool {
         data.windows(4).any(|w| {
             w[0] == 0
                 && w[1] == 0
                 && w[2] == 1
                 && match codec {
-                    VideoCodec::H264 => w[3] & 0x1f == 7,
+                    Codec::H264 => w[3] & 0x1f == 7,
                     _ => (w[3] >> 1) & 0x3f == 33,
                 }
         })
@@ -1090,7 +1081,7 @@ mod tests {
     #[test]
     fn keyframes_carry_parameter_sets() {
         for codec in NATIVE {
-            let mut enc = Encoder::new(codec, 64, 64, 500, 30).unwrap();
+            let mut enc = Encoder::new(codec, 64, 64, 500, 30, None).unwrap();
             let i420 = vec![128u8; 64 * 64 + 2 * 32 * 32];
             // Encode a few frames, then force a second IDR
             let mut key_frames = Vec::new();

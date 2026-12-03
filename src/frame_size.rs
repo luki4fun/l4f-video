@@ -3,7 +3,7 @@
 //! peer's frames to a decoder it does not own (the WebView's, 1.13) checks it first, as the
 //! desktop decoder caps what it opens (`decoder::MAX_DECODE_PIXELS`, S-047).
 
-use voipc_protocol::types::VideoCodec;
+use crate::Codec;
 
 /// Largest width or height believed.
 pub const MAX_DIMENSION: u32 = 8192;
@@ -13,7 +13,7 @@ pub const MAX_PIXELS: u64 = 2048 * 2048;
 /// Whether a keyframe's picture is one a viewer may decode: its size read and within the
 /// caps. A size this cannot read (an unusual parameter set) passes, for the decoder's own
 /// limits to judge, as in a browser; one read and too large never does.
-pub fn keyframe_fits(codec: VideoCodec, data: &[u8]) -> bool {
+pub fn keyframe_fits(codec: Codec, data: &[u8]) -> bool {
     match keyframe_size(codec, data) {
         Some((w, h)) => fits(w, h),
         None => true,
@@ -25,30 +25,30 @@ pub fn fits(w: u32, h: u32) -> bool {
 }
 
 /// The coded size a keyframe says it carries, or None when it does not say or cannot be read.
-pub fn keyframe_size(codec: VideoCodec, data: &[u8]) -> Option<(u32, u32)> {
+pub fn keyframe_size(codec: Codec, data: &[u8]) -> Option<(u32, u32)> {
     match codec {
-        VideoCodec::H264 | VideoCodec::H265 => {
-            let sps = find_nal(codec, data, if codec == VideoCodec::H264 { 7 } else { 33 })?;
-            if codec == VideoCodec::H264 {
+        Codec::H264 | Codec::H265 => {
+            let sps = find_nal(codec, data, if codec == Codec::H264 { 7 } else { 33 })?;
+            if codec == Codec::H264 {
                 h264_sps_size(sps)
             } else {
                 h265_sps_size(sps)
             }
         }
-        VideoCodec::Vp8 => vp8_size(data),
-        VideoCodec::Vp9 => vp9_size(data),
+        Codec::Vp8 => vp8_size(data),
+        Codec::Vp9 => vp9_size(data),
     }
 }
 
 /// The NAL unit of type `want` in an Annex B stream, header included, up to the next start code.
-fn find_nal(codec: VideoCodec, data: &[u8], want: u8) -> Option<&[u8]> {
+fn find_nal(codec: Codec, data: &[u8], want: u8) -> Option<&[u8]> {
     let mut i = 0;
     while i + 3 <= data.len() {
         if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
             let start = i + 3;
             let header = *data.get(start)?;
             let kind = match codec {
-                VideoCodec::H264 => header & 0x1F,
+                Codec::H264 => header & 0x1F,
                 _ => (header >> 1) & 0x3F,
             };
             let mut end = start;
@@ -312,29 +312,26 @@ mod tests {
     fn sizes_of_real_keyframes() {
         // H.264 counts whole macroblocks: 1366 is 86 of them
         assert_eq!(
-            keyframe_size(VideoCodec::H264, &hex(H264_HIGH)),
+            keyframe_size(Codec::H264, &hex(H264_HIGH)),
             Some((1376, 768))
         );
         assert_eq!(
-            keyframe_size(VideoCodec::H264, &hex(H264_BASE)),
+            keyframe_size(Codec::H264, &hex(H264_BASE)),
             Some((1376, 768))
         );
         assert_eq!(
-            keyframe_size(VideoCodec::H264, &hex(H264_INTERLACED)),
+            keyframe_size(Codec::H264, &hex(H264_INTERLACED)),
             Some((1376, 768))
         );
         // H.265 pads to its smallest coding block, 8
-        assert_eq!(
-            keyframe_size(VideoCodec::H265, &hex(HEVC)),
-            Some((1368, 768))
-        );
-        assert_eq!(keyframe_size(VideoCodec::Vp9, &hex(VP9)), Some((1366, 768)));
-        assert_eq!(keyframe_size(VideoCodec::Vp8, &hex(VP8)), Some((1366, 768)));
+        assert_eq!(keyframe_size(Codec::H265, &hex(HEVC)), Some((1368, 768)));
+        assert_eq!(keyframe_size(Codec::Vp9, &hex(VP9)), Some((1366, 768)));
+        assert_eq!(keyframe_size(Codec::Vp8, &hex(VP8)), Some((1366, 768)));
         for (c, s) in [
-            (VideoCodec::H264, H264_HIGH),
-            (VideoCodec::H265, HEVC),
-            (VideoCodec::Vp9, VP9),
-            (VideoCodec::Vp8, VP8),
+            (Codec::H264, H264_HIGH),
+            (Codec::H265, HEVC),
+            (Codec::Vp9, VP9),
+            (Codec::Vp8, VP8),
         ] {
             assert!(keyframe_fits(c, &hex(s)), "{c:?}");
         }
@@ -344,21 +341,21 @@ mod tests {
     fn a_delta_or_noise_says_no_size_and_passes() {
         let mut vp8_delta = hex(VP8);
         vp8_delta[0] |= 1;
-        assert_eq!(keyframe_size(VideoCodec::Vp8, &vp8_delta), None);
+        assert_eq!(keyframe_size(Codec::Vp8, &vp8_delta), None);
         let mut vp9_delta = hex(VP9);
         vp9_delta[0] |= 0b0000_0100; // frame_type 1
-        assert_eq!(keyframe_size(VideoCodec::Vp9, &vp9_delta), None);
+        assert_eq!(keyframe_size(Codec::Vp9, &vp9_delta), None);
         assert_eq!(
-            keyframe_size(VideoCodec::H264, &[0, 0, 1, 0x65, 1, 2, 3]),
+            keyframe_size(Codec::H264, &[0, 0, 1, 0x65, 1, 2, 3]),
             None,
             "a slice, no SPS"
         );
         assert_eq!(
-            keyframe_size(VideoCodec::H264, &[0, 0, 0, 1, 0x67]),
+            keyframe_size(Codec::H264, &[0, 0, 0, 1, 0x67]),
             None,
             "cut short"
         );
-        assert!(keyframe_fits(VideoCodec::H264, &[]));
+        assert!(keyframe_fits(Codec::H264, &[]));
     }
 
     /// Bits written most significant first, ue/se as H.264 codes them.
@@ -439,26 +436,23 @@ mod tests {
     #[test]
     fn scaling_lists_and_order_offsets_are_read_past() {
         assert_eq!(
-            keyframe_size(VideoCodec::H264, &h264_sps(120, 68)),
+            keyframe_size(Codec::H264, &h264_sps(120, 68)),
             Some((1920, 1088))
         );
-        assert!(keyframe_fits(VideoCodec::H264, &h264_sps(120, 68)));
+        assert!(keyframe_fits(Codec::H264, &h264_sps(120, 68)));
     }
 
     #[test]
     fn a_picture_past_the_caps_does_not_fit() {
         // 4096x2304: each side is fine, the area is not
-        assert!(!keyframe_fits(VideoCodec::H264, &h264_sps(256, 144)));
+        assert!(!keyframe_fits(Codec::H264, &h264_sps(256, 144)));
         let mut vp8 = hex(VP8);
         vp8[6..10].copy_from_slice(&[0x00, 0x10, 0x00, 0x09]); // 4096x2304
-        assert!(!keyframe_fits(VideoCodec::Vp8, &vp8));
+        assert!(!keyframe_fits(Codec::Vp8, &vp8));
         // VP9 at 16384 wide: past the side cap
         let mut vp9 = hex(VP9);
         vp9[4] = 0x03; // the width's top nibble: 0x3555 + 1
-        assert_eq!(
-            keyframe_size(VideoCodec::Vp9, &vp9).map(|s| s.0),
-            Some(0x3556)
-        );
-        assert!(!keyframe_fits(VideoCodec::Vp9, &vp9));
+        assert_eq!(keyframe_size(Codec::Vp9, &vp9).map(|s| s.0), Some(0x3556));
+        assert!(!keyframe_fits(Codec::Vp9, &vp9));
     }
 }

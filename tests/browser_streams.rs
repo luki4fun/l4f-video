@@ -12,8 +12,8 @@
 
 #![cfg(not(target_os = "android"))]
 
-use voipc_protocol::types::VideoCodec;
-use voipc_video::decoder::Decoder;
+use l4f_video::decoder::Decoder;
+use l4f_video::Codec;
 
 fn frames(data: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
@@ -28,7 +28,7 @@ fn frames(data: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-fn decodes(codec: VideoCodec, fixture: &[u8]) {
+fn decodes(codec: Codec, fixture: &[u8]) {
     let frames = frames(fixture);
     assert_eq!(frames.len(), 6, "{codec:?}: unexpected fixture");
 
@@ -57,10 +57,10 @@ fn decodes(codec: VideoCodec, fixture: &[u8]) {
 
 #[test]
 fn decodes_firefox_vp9() {
-    decodes(VideoCodec::Vp9, include_bytes!("data/firefox-vp9.bin"));
+    decodes(Codec::Vp9, include_bytes!("data/firefox-vp9.bin"));
 }
 
 #[test]
 fn decodes_firefox_vp8() {
-    decodes(VideoCodec::Vp8, include_bytes!("data/firefox-vp8.bin"));
+    decodes(Codec::Vp8, include_bytes!("data/firefox-vp8.bin"));
 }

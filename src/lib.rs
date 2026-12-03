@@ -7,6 +7,16 @@ pub mod encoder;
 
 pub mod frame_size;
 
+/// The codec of a video stream. H.264 and H.265 encode and decode here; VP8
+/// and VP9 only decode (they come from browser sharers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    H265,
+    Vp8,
+    Vp9,
+}
+
 // Android video decoder via NDK AMediaCodec
 #[cfg(target_os = "android")]
 mod android_decoder;
@@ -195,7 +205,7 @@ impl Resolution {
 
 #[cfg(test)]
 mod tests {
-    /// Every share VoIPC sends fits the viewer's decode cap, either way up
+    /// Every share sent at a `Resolution` fits the viewer's decode cap, either way up
     /// (S-046: the cap sits just above the largest one).
     #[cfg(not(target_os = "android"))]
     #[test]

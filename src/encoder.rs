@@ -175,6 +175,9 @@ fn set_rate_control_opts(opts: &mut Dictionary, bitrate_kbps: u32, fps: u32) {
     opts.set("bufsize", &(bits / 2).min(2_400_000).to_string());
 }
 
+/// libx264's quantiser floor (`qmin`): see `open_software`.
+const X264_QMIN: u32 = 10;
+
 /// Hardware encoders to try before falling back to software encoding.
 /// Order: NVIDIA → Intel Quick Sync → AMD, then software fallback.
 /// On Linux, VAAPI last: Intel and AMD through Mesa or the Intel media driver (1.13).
@@ -570,6 +573,16 @@ impl Encoder {
         opts.set("preset", "superfast");
         opts.set("tune", "zerolatency");
         opts.set("forced-idr", "1");
+        // A quantiser floor for libx264: its rate control spends any room the
+        // rate leaves on refining a resting picture down to QP 0, 1.5-2.4 KB a
+        // frame nobody sees (text at 2.2 Mbit/s where NVENC shows the same
+        // picture at 0.85). From 10 up: on the share bench code-scroll 1080p
+        // goes 2.2 -> 1.3 Mbit/s and slides 0.80 -> 0.26 at a VMAF within its
+        // floor (96.5 -> 96.0, 96.0 -> 95.8); motion and the low rungs, which
+        // never get there, are unchanged. 12 cost 0.8 VMAF on text.
+        if name == "libx264" {
+            opts.set("qmin", &X264_QMIN.to_string());
+        }
 
         // keyint matches the "g" safety net; the app forces its own IDR every
         // KEYFRAME_INTERVAL_SECS. repeat-headers puts SPS/PPS (and VPS) in front
@@ -907,6 +920,44 @@ mod tests {
     /// The software encoders are the fallback every machine without a usable
     /// GPU encoder lands on, and `Encoder::new` hides them behind the hardware
     /// list — so open them directly and check the same properties.
+    /// libx264 does not refine a resting picture below its quantiser floor: a detailed still
+    /// screen at a rate with room to spare, encoded again and again (a still share's top-ups), costs
+    /// next to nothing once the picture is in. Without the floor it kept spending on invisible
+    /// refinement down to QP 0, every frame.
+    #[test]
+    fn libx264_stops_refining_a_resting_picture_at_its_quantiser_floor() {
+        init_ffmpeg();
+        let (w, h) = (320usize, 192usize);
+        let mut enc = Encoder::open_software("libx264", Codec::H264, w as u32, h as u32, 5000, 30)
+            .expect("libx264 opens");
+        // Fine detail: a pseudo-random pattern of text-like strokes
+        let mut i420 = vec![128u8; w * h * 3 / 2];
+        let mut seed = 0x2545_f491_u32;
+        for px in i420[..w * h].iter_mut() {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            *px = if seed.is_multiple_of(3) { 235 } else { 16 };
+        }
+        let mut late = 0;
+        for n in 0..60 {
+            let bytes: usize = enc
+                .encode(&i420, n, n == 0)
+                .expect("encodes")
+                .iter()
+                .map(|f| f.data.len())
+                .sum();
+            if n >= 30 {
+                late += bytes;
+            }
+        }
+        eprintln!("frames 30-59 of a still picture: {late} B");
+        assert!(
+            late < 30 * 100,
+            "{late} B over 30 frames of a still picture"
+        );
+    }
+
     #[test]
     fn software_encoders_work() {
         init_ffmpeg();

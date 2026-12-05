@@ -164,9 +164,10 @@ fn tag_colour(encoder: &mut encoder::video::Video) {
 ///   IDR every `KEYFRAME_INTERVAL_SECS` via `encode_video_frame(_, true)`. Twice
 ///   that interval (not 1×) avoids beat-frequency double keyframes when the
 ///   forced IDR resets the internal GOP counter.
-/// - VBV: bufsize caps the largest compliant frame. The UDP wire format
-///   truncates frames above 255 fragments × 1239 B ≈ 316 KB, so bufsize is
-///   clamped to 2.4 Mbit (300 KB) to keep keyframes under that ceiling.
+/// - VBV: bufsize caps the largest compliant frame. The wire carries at most
+///   255 fragments × 1243 B (1280 B packets less the 21 B sealed header and
+///   the 16 B tag) = 316,965 B a frame, so bufsize is clamped to 2.4 Mbit
+///   (300 KB) to keep keyframes under that ceiling.
 fn set_rate_control_opts(opts: &mut Dictionary, bitrate_kbps: u32, fps: u32) {
     let bits = bitrate_kbps as u64 * 1000;
     opts.set("g", &(2 * crate::KEYFRAME_INTERVAL_SECS * fps).to_string());

@@ -51,14 +51,19 @@ impl FrameConverter {
     ) -> Result<Self> {
         // Bicubic where the share is scaled down: a 1440p or 4K screen shared
         // at 1080p, or 1080p at 720p, keeps its text 12 dB sharper for under a
-        // millisecond more (H3-12). Not at the same size, where it only
-        // sharpens the chroma, which a low rung then pays for in luma; and not
-        // for the sharer's own preview, which stays cheap.
+        // millisecond more (H3-12). Area at the same size: luma one to one and
+        // chroma the plain 2x2 mean, at the same cost. Never fast-bilinear for
+        // the encoder: its horizontal step is nudged by 20/65536 px a pixel, so
+        // at the same size it still resamples the luma, and a one-pixel line at
+        // the right of a 1080p picture loses over half its contrast. Only the
+        // sharer's own preview keeps fast-bilinear, which stays cheap.
         let scales = (src_width, src_height) != (dst_width, dst_height);
-        let flags = if scales && output_format != Pixel::RGB24 {
+        let flags = if output_format == Pixel::RGB24 {
+            scaling::Flags::FAST_BILINEAR
+        } else if scales {
             scaling::Flags::BICUBIC
         } else {
-            scaling::Flags::FAST_BILINEAR
+            scaling::Flags::AREA
         };
         let scaler = scaling::Context::get(
             input_format,
@@ -616,6 +621,49 @@ mod tests {
             .expect("convert");
         assert!(frame.stride(0) >= 64 * 3);
         assert!(frame.data(0).len() >= frame.stride(0) * 35 + 64 * 3);
+    }
+
+    /// Black and white one-pixel columns over the whole frame, BGRA.
+    fn one_pixel_columns(w: usize, h: usize) -> Vec<u8> {
+        let mut v = vec![255u8; w * h * 4];
+        for (i, px) in v.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let c = if (i % w) % 2 == 1 { 255 } else { 0 };
+            px[..3].fill(c);
+        }
+        v
+    }
+
+    #[test]
+    fn a_picture_at_its_own_size_keeps_one_pixel_lines() {
+        // A screen shared at its own size goes to the encoder unscaled: each
+        // luma sample is its own pixel's (black 16, white 235), from the left
+        // edge to the right, and each chroma sample of a grey picture is
+        // neutral. Fast-bilinear drifted to a two-tap mix here, worst at the
+        // right of the picture (luma off by 128 of 219 at 1080p).
+        for (w, h) in [(1920u32, 1080u32), (1280, 720), (1366, 768), (2560, 1440)] {
+            let src = one_pixel_columns(w as usize, h as usize);
+            for fmt in [Pixel::YUV420P, Pixel::NV12] {
+                let mut c = FrameConverter::new(Pixel::BGRA, w, h, w, h, fmt).expect("converter");
+                let out = c.convert(&src).expect("convert");
+                let (stride, luma) = (out.stride(0), out.data(0));
+                for y in [0, h as usize / 2, h as usize - 1] {
+                    let worst = (0..w as usize)
+                        .map(|x| {
+                            let exact = if x % 2 == 1 { 235 } else { 16 };
+                            (luma[y * stride + x] as i32 - exact).abs()
+                        })
+                        .max()
+                        .unwrap();
+                    assert!(worst <= 1, "{w}x{h} {fmt:?} row {y}: luma off by {worst}");
+                }
+                let (stride, chroma) = (out.stride(1), out.data(1));
+                let row = &chroma[(h as usize / 4) * stride..][..w as usize / 2];
+                assert!(
+                    row.iter().all(|c| c.abs_diff(128) <= 1),
+                    "{w}x{h} {fmt:?}: a grey picture got colour"
+                );
+            }
+        }
     }
 
     #[test]

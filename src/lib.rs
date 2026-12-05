@@ -25,13 +25,15 @@ pub mod decoder {
     pub use super::android_decoder::{DecodedFrame, Decoder};
 }
 
-/// Seconds between the periodic IDRs the app forces, timed from the last one
-/// that went out whole: a still screen captures no frames to count, so the
-/// sharer re-encodes its last one when this runs out.
-/// Video travels on reliable QUIC streams, so loss no longer breaks the decoder
-/// chain; the periodic keyframe is only a safety net (a new viewer asks for one
-/// explicitly) and costs 10–20× a delta frame.
-pub const KEYFRAME_INTERVAL_SECS: u32 = 4;
+/// Seconds between the periodic IDRs the app forces on fresh frames, timed from
+/// the last one that went out whole; the encoders' own GOP is twice this, so they
+/// make none of their own in between. A safety net only: video travels on reliable
+/// QUIC streams, so loss no longer breaks the decoder chain, a viewer asks for a
+/// keyframe when it starts watching and when it loses a frame, and the relay asks
+/// when it drops video. Each key costs 10–300× a delta frame (a 60-70 KB burst on
+/// text), which on a small link is a visible freeze and voice late behind it, so
+/// 30 s, not the 4 s it was (VoIPC 1.16, `voipc-share` keys.rs `PERIODIC_KEY`).
+pub const KEYFRAME_INTERVAL_SECS: u32 = 30;
 
 /// Turn a decoded I420 frame into what JPEG means by YCbCr — full range, the
 /// BT.601 matrix — in place, for the viewers that hand it to a JPEG encoder

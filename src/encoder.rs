@@ -917,9 +917,6 @@ mod tests {
         }
     }
 
-    /// The software encoders are the fallback every machine without a usable
-    /// GPU encoder lands on, and `Encoder::new` hides them behind the hardware
-    /// list — so open them directly and check the same properties.
     /// libx264 does not refine a resting picture below its quantiser floor: a detailed still
     /// screen at a rate with room to spare, encoded again and again (a still share's top-ups), costs
     /// next to nothing once the picture is in. Without the floor it kept spending on invisible
@@ -958,6 +955,9 @@ mod tests {
         );
     }
 
+    /// The software encoders are the fallback every machine without a usable
+    /// GPU encoder lands on, and `Encoder::new` hides them behind the hardware
+    /// list — so open them directly and check the same properties.
     #[test]
     fn software_encoders_work() {
         init_ffmpeg();

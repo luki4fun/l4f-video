@@ -3,6 +3,8 @@
 //! peer's frames to a decoder it does not own (the WebView's, 1.13) checks it first, as the
 //! desktop decoder caps what it opens (`decoder::MAX_DECODE_PIXELS`, S-047).
 
+use std::ops::Range;
+
 use crate::Codec;
 
 /// Largest width or height believed.
@@ -28,7 +30,7 @@ pub fn fits(w: u32, h: u32) -> bool {
 pub fn keyframe_size(codec: Codec, data: &[u8]) -> Option<(u32, u32)> {
     match codec {
         Codec::H264 | Codec::H265 => {
-            let sps = find_nal(codec, data, if codec == Codec::H264 { 7 } else { 33 })?;
+            let sps = &data[find_nal(codec, data, if codec == Codec::H264 { 7 } else { 33 })?];
             if codec == Codec::H264 {
                 h264_sps_size(sps)
             } else {
@@ -40,8 +42,9 @@ pub fn keyframe_size(codec: Codec, data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// The NAL unit of type `want` in an Annex B stream, header included, up to the next start code.
-fn find_nal(codec: Codec, data: &[u8], want: u8) -> Option<&[u8]> {
+/// Where the NAL unit of type `want` is in an Annex B stream, header included, up to the next
+/// start code.
+pub(crate) fn find_nal(codec: Codec, data: &[u8], want: u8) -> Option<Range<usize>> {
     let mut i = 0;
     while i + 3 <= data.len() {
         if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
@@ -63,7 +66,7 @@ fn find_nal(codec: Codec, data: &[u8], want: u8) -> Option<&[u8]> {
                 end
             };
             if kind == want {
-                return Some(&data[start..end]);
+                return Some(start..end);
             }
             i = end;
         } else {
@@ -75,7 +78,23 @@ fn find_nal(codec: Codec, data: &[u8], want: u8) -> Option<&[u8]> {
 
 /// The coded size from an H.264 SPS (header byte first): whole macroblocks, before cropping.
 fn h264_sps_size(nal: &[u8]) -> Option<(u32, u32)> {
-    let mut r = BitReader::new(nal, true);
+    let head = h264_sps_head(&mut BitReader::new(nal, true))?;
+    let w = (head.width_mbs as u64 + 1) * 16;
+    let h = (2 - head.frame_mbs_only as u64) * (head.height_units as u64 + 1) * 16;
+    Some((w.min(u32::MAX as u64) as u32, h.min(u32::MAX as u64) as u32))
+}
+
+/// What an H.264 SPS says up to its size: the sides as coded (one less than they are).
+pub(crate) struct H264Head {
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub refs: u32,
+    width_mbs: u32,
+    height_units: u32,
+    pub frame_mbs_only: bool,
+}
+
+/// An H.264 SPS (header byte first) read up to `frame_mbs_only_flag`, where `r` then stands.
+pub(crate) fn h264_sps_head(r: &mut BitReader) -> Option<H264Head> {
     r.skip(8)?; // NAL header
     let profile = r.read_bits(8)?;
     r.skip(16)?; // constraint flags, level
@@ -128,14 +147,14 @@ fn h264_sps_size(nal: &[u8]) -> Option<(u32, u32)> {
         }
         _ => {}
     }
-    r.read_ue()?; // max_num_ref_frames
+    let refs = r.read_ue()?; // max_num_ref_frames
     r.skip(1)?; // gaps_in_frame_num_value_allowed_flag
-    let width_mbs = r.read_ue()? as u64 + 1;
-    let height_units = r.read_ue()? as u64 + 1;
-    let frame_mbs_only = r.read_bits(1)? as u64;
-    let w = width_mbs * 16;
-    let h = (2 - frame_mbs_only) * height_units * 16;
-    Some((w.min(u32::MAX as u64) as u32, h.min(u32::MAX as u64) as u32))
+    Some(H264Head {
+        refs,
+        width_mbs: r.read_ue()?,
+        height_units: r.read_ue()?,
+        frame_mbs_only: r.read_bits(1)? == 1,
+    })
 }
 
 /// The size from an H.265 SPS (two header bytes first).
@@ -214,7 +233,7 @@ fn vp9_size(d: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Bits, most significant first; `escaped` skips H.26x emulation prevention bytes (00 00 03).
-struct BitReader<'a> {
+pub(crate) struct BitReader<'a> {
     data: &'a [u8],
     byte: usize,
     bit: u8,
@@ -223,7 +242,7 @@ struct BitReader<'a> {
 }
 
 impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8], escaped: bool) -> Self {
+    pub(crate) fn new(data: &'a [u8], escaped: bool) -> Self {
         BitReader {
             data,
             byte: 0,
@@ -231,6 +250,12 @@ impl<'a> BitReader<'a> {
             escaped,
             zeros: 0,
         }
+    }
+
+    /// How many bits were read, of data that is not escaped.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn position(&self) -> usize {
+        self.byte * 8 + self.bit as usize
     }
 
     fn read_bit(&mut self) -> Option<u32> {
@@ -256,7 +281,7 @@ impl<'a> BitReader<'a> {
         Some(v)
     }
 
-    fn read_bits(&mut self, n: u32) -> Option<u32> {
+    pub(crate) fn read_bits(&mut self, n: u32) -> Option<u32> {
         let mut v = 0;
         for _ in 0..n {
             v = (v << 1) | self.read_bit()?;
@@ -264,14 +289,14 @@ impl<'a> BitReader<'a> {
         Some(v)
     }
 
-    fn skip(&mut self, n: u32) -> Option<()> {
+    pub(crate) fn skip(&mut self, n: u32) -> Option<()> {
         for _ in 0..n {
             self.read_bit()?;
         }
         Some(())
     }
 
-    fn read_ue(&mut self) -> Option<u32> {
+    pub(crate) fn read_ue(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while self.read_bit()? == 0 {
             zeros += 1;

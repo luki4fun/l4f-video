@@ -17,12 +17,35 @@ pub enum Codec {
     Vp9,
 }
 
-// Android video decoder via NDK AMediaCodec
+// Android's video decoder and encoder, both through the NDK's AMediaCodec
 #[cfg(target_os = "android")]
 mod android_decoder;
 #[cfg(target_os = "android")]
+mod android_encoder;
+#[cfg(target_os = "android")]
+mod android_ffi;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod input_layout;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod reorder;
+#[cfg(target_os = "android")]
 pub mod decoder {
     pub use super::android_decoder::{DecodedFrame, Decoder};
+}
+#[cfg(target_os = "android")]
+pub mod encoder {
+    pub use super::android_encoder::Encoder;
+    pub use super::EncodedFrame;
+}
+
+/// An encoded video frame output from the encoder.
+#[derive(Clone, Debug)]
+pub struct EncodedFrame {
+    pub data: Vec<u8>,
+    pub is_keyframe: bool,
+    pub pts: i64,
 }
 
 /// Seconds between the periodic IDRs the app forces on fresh frames, timed from

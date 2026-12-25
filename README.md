@@ -2,13 +2,14 @@
 
 Screen-share video: H.264/H.265 encode (hardware first: NVENC, Quick Sync, AMF, VAAPI, then
 libx264/libx265) and H.264/H.265/VP8/VP9 decode through FFmpeg. On Android it decodes through
-AMediaCodec. Frames are capped at 2048×2048 before FFmpeg allocates them.
+AMediaCodec, and encodes H.264 with it from tight I420 pictures whose sides are multiples of 16.
+Frames are capped at 2048×2048 before FFmpeg allocates them.
 
 ## Use
 
 ```toml
 [dependencies]
-l4f-video = { git = "https://github.com/luki4fun/l4f-video.git", tag = "v0.1.0" }
+l4f-video = { git = "https://github.com/luki4fun/l4f-video.git", tag = "v0.1.2" }
 ```
 
 FFmpeg 5 or newer, with headers. On Linux the system packages are used; elsewhere, point

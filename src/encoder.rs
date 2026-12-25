@@ -127,13 +127,7 @@ fn vaapi_may_encode(driver: Option<&str>) -> bool {
 // but FFmpeg encoding is safe to use from a single thread at a time.
 unsafe impl Send for Encoder {}
 
-/// An encoded video frame output from the encoder.
-#[derive(Clone, Debug)]
-pub struct EncodedFrame {
-    pub data: Vec<u8>,
-    pub is_keyframe: bool,
-    pub pts: i64,
-}
+pub use crate::EncodedFrame;
 
 fn format_name(p: Pixel) -> &'static str {
     match p {
